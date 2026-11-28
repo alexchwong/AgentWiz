@@ -432,7 +432,8 @@ window.agentWizCEO = ctx => {
       model: entry.model, activity: {operations: entry.operations, updates: entry.updates, summary: entry.summary},
       question: entry.question, report_available: Boolean(entry.report), report_digest: entry.report?.sha256,
       report_size: entry.report?.size, report_status: entry.report?.status, report_withheld: entry.report_withheld,
-      usage: entry.usage, pending_approval: null, open_conditions: entry.open_conditions};
+      usage: entry.usage, pending_approval: null, open_conditions: entry.open_conditions,
+      archive_error: entry.archive_error};
   }
 
   function stripText(run) {
@@ -511,6 +512,11 @@ window.agentWizCEO = ctx => {
     strip.dataset.test = "ceo-strip";
     strip.setAttribute("role", "status");
     strip.append(element("strong", first), element("div", second, "ceo-muted"));
+    if (run.archive_error) {
+      const warning = element("div", "The local CEO diagnostic archive could not be written completely.");
+      warning.dataset.test = "ceo-archive-warning";
+      strip.append(warning);
+    }
     parts.push(strip);
 
     const operations = run.activity?.operations || [];

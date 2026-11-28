@@ -14,7 +14,7 @@ from pathlib import Path
 
 import modelspell
 
-from . import (agent_capabilities, agent_tools, ceo_settings, chat_history, checks, company_activity, company_catalogue,
+from . import (agent_capabilities, agent_tools, ceo_archive, ceo_settings, chat_history, checks, company_activity, company_catalogue,
                company_tools, history, jsonio, model_call, outbound_policy, runner, runs, task_settings, workflow_definition,
                workspace)
 from .workshop_service import load_capture
@@ -143,6 +143,7 @@ class Work:
     tool_op: str | None = None
     handoff_id: str | None = None
     dirty: bool = False
+    archive: ceo_archive.Archive | None = None
 
     def __post_init__(self):
         if self.record is None:
@@ -454,6 +455,14 @@ class Company:
         timer.daemon = True
         started = False
         acquired = False
+        archive = work.archive
+        requested = {**self.requested(work), "provider": snap.provider or None} if archive else None
+        attempt = None
+        result = None
+        completion = None
+        sent = None
+        selected = None
+        outcome = "internal_error"
         routing = (work.binding or work.intake.binding, bool(defs))
         try:
             if not self.state.budget.try_acquire():
@@ -464,11 +473,16 @@ class Company:
             if cached is None:
                 self.reserve(work, keep)
                 selection_op = None
+                probe = None
                 if snap.routing_mode == "automatic":
                     with self.lock:
                         selection_op = work.record.start_op(
                             "provider_selection", work.record.path_of(work.current_op), "Selecting a provider",
                             parent=work.current_op, requested_model=self.requested(work))
+                    if archive:
+                        probe = archive.start("provider-selection", stage=work.phase, operation=selection_op,
+                                              parent_operation=work.current_op, requested=requested,
+                                              repair=bool(repair))
                 resolved_ok = False
                 try:
                     cached = model_call.resolve_request(
@@ -476,6 +490,11 @@ class Company:
                         timeout=max(.001, min(30, work.deadline - time.monotonic())))
                     resolved_ok = True
                 finally:
+                    if archive and probe:
+                        archive.finish(probe, outcome="complete" if resolved_ok else
+                                       "stopped" if work.cancel.cancelled else "failed",
+                                       selected_provider=cached[1].slug if resolved_ok and cached[1] else None,
+                                       usage_status="unreported")
                     if selection_op is not None:
                         self.account(work, stage="provider_selection", op=selection_op)
                         with self.lock:
@@ -484,10 +503,14 @@ class Company:
                                                   code=None if resolved_ok else "model_error")
                 work.intake.routing[routing] = cached
             resolved, selection = cached
+            selected = selection.slug if selection else snap.provider or None
             with self.lock:
                 self.reserve(work, keep)
                 work.intake.attempts += 1
                 started = True
+            if archive:
+                attempt = archive.start("generation", stage=work.phase, operation=work.current_op,
+                                        requested=requested, repair=bool(repair))
             kwargs = {"cancel": handle, "on_text": bound_output, "on_reasoning": bound_output,
                       "rate_limit_retries": 0, **resolved}
             if defs:
@@ -497,6 +520,9 @@ class Company:
             else:
                 result, calls = modelspell.complete(snap.endpoint, snap.model, messages, **kwargs), []
                 clean = model_call.classify_outcome(result) == "complete"
+            sent = True
+            completion = ("invalid_tool_turn" if defs and not clean else
+                          "tool_calls" if calls else model_call.classify_outcome(result))
             self.account(work, result, stage=work.phase,
                          selected_provider=selection.slug if selection else snap.provider or None)
             if work.cancel.cancelled:
@@ -508,7 +534,11 @@ class Company:
             _, has_secret = history.redact(result.text or "", self.state.credentials())
             if has_secret:
                 raise Refusal("credential_in_model_output")
-            return result.text, calls, turn if defs and calls else None
+            outcome = "received"
+            return result.text, calls, turn if defs and calls else None, attempt
+        except Refusal as exc:
+            outcome = exc.code
+            raise
         except modelspell.ModelSpellError as exc:
             sent = False if isinstance(exc, (modelspell.ConfigError, modelspell.UnsupportedSetting,
                                              modelspell.UnsupportedOperation)) else getattr(exc, "sent", None)
@@ -517,29 +547,57 @@ class Company:
                     with self.lock:
                         work.intake.attempts -= 1
                 else:
-                    self.account(work, getattr(exc, "partial", None), stage=work.phase, sent=sent)
+                    result = getattr(exc, "partial", None)
+                    self.account(work, result, stage=work.phase, sent=sent)
             if work.cancel.cancelled:
-                raise Refusal("stopped") from None
-            if output_size > 64 << 10:
-                raise Refusal("output_limit") from None
-            if getattr(exc, "status", None) == 429:
-                raise Refusal("provider_rate_limit") from None
-            if time.monotonic() >= work.deadline:
-                raise Refusal("deadline_exceeded") from None
-            code = "model_error" if sent is False or not started else "external_outcome_uncertain"
-            raise Refusal(code) from None
+                outcome = "stopped"
+            elif output_size > 64 << 10:
+                outcome = "output_limit"
+            elif getattr(exc, "status", None) == 429:
+                outcome = "provider_rate_limit"
+            elif time.monotonic() >= work.deadline:
+                outcome = "deadline_exceeded"
+            else:
+                outcome = "model_error" if sent is False or not started else "external_outcome_uncertain"
+            raise Refusal(outcome) from None
         finally:
             timer.cancel()
             if acquired:
                 self.state.budget.release()
             with self.lock:
                 work.handle = None
+            if archive and attempt:
+                usage = chat_history.usage_summary(model_call.result_to_dict(result)) if result is not None else None
+                archive.finish(attempt, outcome=outcome, completion=completion, selected_provider=selected,
+                               served={"model": result.model, "provider": result.provider} if result else None,
+                               sent=sent, usage=usage,
+                               usage_status=ceo_archive.usage_status(usage, sent),
+                               validation="pending" if outcome == "received" and completion != "tool_calls" else
+                               "not_applicable")
+
+    def validate_response(self, work, raw, validator, attempt):
+        phase = "json"
+        try:
+            value = decode(raw)
+            phase = "contract"
+            result = validator(value)
+        except Refusal as exc:
+            if work.archive:
+                work.archive.update(attempt, validation=f"{phase}_rejected", validation_code=exc.code)
+            raise
+        except Exception:
+            if work.archive:
+                work.archive.update(attempt, validation="internal_error")
+            raise
+        if work.archive:
+            work.archive.update(attempt, validation="accepted")
+        return result
 
     def envelope(self, work, instruction, data, validator, *, keep=0):
         for correction in (False, True):
-            raw, _, _ = self.call(work, instruction, data, keep=keep, repair=correction)
+            raw, _, _, attempt = self.call(work, instruction, data, keep=keep, repair=correction)
             try:
-                return validator(decode(raw))
+                return self.validate_response(work, raw, validator, attempt)
             except Refusal as exc:
                 if correction or exc.code not in ("invalid_model_output", "invalid_fields", "invalid_text",
                                                   "invalid_quote", "invalid_report"):
@@ -733,6 +791,10 @@ class Company:
                 writer = self.state.register_writer("company CEO run")
                 if intake.policy == "C":
                     acquire_workflow(self.state, work)
+                work.archive = ceo_archive.Archive(
+                    self.state.workspace.path, work.ident, self.state.credentials, policy=intake.policy,
+                    intake_id=intake.ident, conversation_id=intake.conversation_id, handoff_id=handoff_id,
+                    catalogue_revision=self.catalogue.revision)
                 intake.consumed = True
                 self.active = work
                 self.jobs[work.ident] = work
@@ -743,6 +805,8 @@ class Company:
                 thread = threading.Thread(target=self.execute, args=(work, writer), daemon=True)
                 thread.start()
             except BaseException:
+                if work.archive:
+                    work.archive.close(outcome="failed", reason="launch_failed")
                 release_workflow(self.state, work)
                 self.active = None
                 intake.consumed = False
@@ -781,7 +845,13 @@ class Company:
                     "reason": work.reason, "pathway": work.pathway, "preset_id": preset,
                     "updates": activity["updates"], "operations": operations, "summary": activity["summary"],
                     "usage": work.usage, "open_conditions": list(work.conditions), "question": work.question,
+                    **self.archive_info(work),
                     "report": report}
+
+    @staticmethod
+    def archive_info(work):
+        return ({"archive_path": work.archive.relative, "archive_error": work.archive.error}
+                if work.archive else {})
 
     def flush(self, work, *, force=False, usage=None):
         if not (work.dirty or force) or work.intake.conversation_id is None:
@@ -821,6 +891,7 @@ class Company:
                 "report_size": report["size"] if report else None, "model": entry["model"], "class": entry["class"],
                 "usage": entry["usage"], "open_conditions": entry["open_conditions"], "question": entry["question"],
                 "pending_approval": None, "conversation": conversation, "handoff_id": entry["handoff_id"],
+                **{key: entry[key] for key in ("archive_path", "archive_error") if key in entry},
                 "activity": {"operations": entry["operations"], "updates": entry["updates"],
                              "summary": entry["summary"]}}
 
@@ -840,6 +911,7 @@ class Company:
                     "report_digest": digest(work.report) if work.report is not None else None,
                     "report_size": len(work.report) if work.report is not None else None,
                     "persisted": work.persisted, "save_error": work.save_error,
+                    **self.archive_info(work),
                     "model": snapshot.model, "class": hint,
                     "attempts": intake.attempts, "remaining_attempts": max(0, intake.max_attempts - intake.attempts),
                     "remaining_seconds": max(0, round(work.deadline - time.monotonic(), 1)) if not work.outcome else 0,
@@ -877,11 +949,11 @@ class Company:
                 if work.intake.attempts + 1 >= work.intake.max_attempts:
                     break
                 with self.operation(work, "ceo_report", self.ceo_path(), "Working with reviewed tools"):
-                    raw, calls, replay = self.call(work, prompt, report_data(), tools=tools, keep=1,
+                    raw, calls, replay, attempt = self.call(work, prompt, report_data(), tools=tools, keep=1,
                                                    transcript=transcript)
                     if not calls:
                         try:
-                            return report_value(decode(raw))
+                            return self.validate_response(work, raw, report_value, attempt)
                         except Refusal:
                             calls = None
                     if calls is not None:
@@ -1149,10 +1221,10 @@ class Company:
         if "reviewed_tools" in stage["method_scope"]:
             transcript = []
             while work.intake.max_attempts - work.intake.attempts > keep + 1:
-                raw, calls, replay = self.call(work, prompt, data, tools=work.intake.tools,
+                raw, calls, replay, attempt = self.call(work, prompt, data, tools=work.intake.tools,
                                                keep=keep + 1, transcript=transcript)
                 if not calls:
-                    output = validate(decode(raw))
+                    output = self.validate_response(work, raw, validate, attempt)
                     break
                 if len(calls) != 1:
                     raise Refusal("tool_call_refused")
@@ -1281,6 +1353,9 @@ class Company:
                              open_conditions=len(work.conditions), has_question=bool(work.question),
                              completed=states.count("complete"), not_run=states.count("not_run"))
                 record.publish_pending(final=True)
+                if work.archive:
+                    work.archive.close(outcome=work.outcome, reason=work.reason, pathway=work.pathway,
+                                       report_available=work.report is not None)
                 self.active = None
             try:
                 self.flush(work, force=True, usage=work.usage)

@@ -181,7 +181,8 @@ def call_model(snapshot: RequestSnapshot, messages: list[dict], arguments: Mappi
                model_info: ModelInfo | None = None,
                on_text: Callable[[str], None], on_reasoning: Callable[[str], None],
                cancel: modelspell.CancelHandle | None = None, routing: dict | None = None,
-               resolved_policy: Mapping | None = None, before_complete=None, verify_request=None) -> Result:
+               resolved_policy: Mapping | None = None, before_complete=None, verify_request=None,
+               activity=None) -> Result:
     """Resolve routing then complete, with no workload retries. The run handle cancels both stages."""
     model = model_info if model_info is not None else snapshot.model
     if routing is not None and resolved_policy is None:
@@ -192,18 +193,28 @@ def call_model(snapshot: RequestSnapshot, messages: list[dict], arguments: Mappi
         arguments = {**arguments, "provider": resolved_policy}
         modelspell.check_completion(snapshot.endpoint, model, **arguments)
     else:
+        probe = (activity.start("provider-selection") if activity and snapshot.kind == "openrouter"
+                 and snapshot.routing_mode == "automatic" else None)
+        selection = None
+        resolved = False
         try:
             arguments, selection = resolve_request(snapshot, arguments, cancel=cancel, model=model)
+            resolved = True
         except modelspell.ProviderSelectionError:
             if routing is not None:
                 routing["selection"] = "failed"
             raise
+        finally:
+            if probe is not None:
+                activity.selection_finished(probe, resolved, selection)
         if routing is not None:
             routing.update(routing_record(snapshot, arguments, selection))
     if before_complete is not None:
         before_complete()
     if verify_request is not None:
         verify_request(snapshot, model, messages, arguments)
+    if activity:
+        activity.start("generation")
     return modelspell.complete(snapshot.endpoint, model, messages,
                                on_text=on_text, on_reasoning=on_reasoning, cancel=cancel, **arguments)
 

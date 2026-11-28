@@ -131,12 +131,13 @@ def entry_valid(entry):
     if not isinstance(entry, dict) or entry.get("type") not in ENTRY_KEYS:
         return False
     kind = entry["type"]
-    keys = ENTRY_KEYS[kind] | ({"report_withheld"} if kind == "run" else set())
+    keys = ENTRY_KEYS[kind] | ({"report_withheld", "archive_path", "archive_error"} if kind == "run" else set())
     if not ENTRY_KEYS[kind] <= set(entry) <= keys or not isinstance(entry["at"], str):
         return False
     if kind == "run":
         report = entry["report"]
         return (bool(JOB_ID.fullmatch(entry["id"])) and entry["state"] in ("running", "finished", "interrupted")
+                and all(_optional_str(entry.get(key)) for key in ("archive_path", "archive_error"))
                 and all(_optional_str(entry[key]) for key in ("outcome", "reason", "pathway", "preset_id", "question",
                                                               "model", "class", "handoff_id"))
                 and isinstance(entry["updates"], list) and isinstance(entry["operations"], list)

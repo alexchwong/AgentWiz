@@ -91,9 +91,9 @@ class _Safe:
     def __getattr__(self, name: str):
         method = getattr(self._observer, name)
 
-        def call(*args: Any) -> None:
+        def call(*args: Any):
             try:
-                method(*args)
+                return method(*args)
             except Exception:  # noqa: BLE001 - delivery never affects the run (10.9)
                 pass
         return call

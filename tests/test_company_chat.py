@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from agentwiz import chat_history, company_activity
+from agentwiz import chat_history, company_activity, model_call
 from agentwiz.agent_loop import Reservation
 from agentwiz.tutorial_support import backend
 from conftest import failure_of, request
@@ -41,6 +43,56 @@ def accounted(view):
 
 def history_file(child, conversation):
     return child.state.workspace.path / f"chat-history-{conversation}.json"
+
+
+def test_failed_direct_planner_archives_each_attempt(company_client, monkeypatch):
+    child, company = company_client
+    capture = child.state.ceo_snapshot
+    monkeypatch.setattr(child.state, "ceo_snapshot",
+                        lambda *args: replace(capture(*args), routing_mode="automatic"))
+    monkeypatch.setattr(model_call.modelspell, "choose_provider",
+                        lambda *args, **kwargs: SimpleNamespace(slug="trial-provider", policy=None))
+    marker = "RAW-RESPONSE-NOT-ARCHIVED"
+    stream = backend.words
+    monkeypatch.setattr(backend, "words", lambda text: stream("{" if text == json.dumps(marker) else text))
+    replies = iter([marker, {"unexpected": marker}])
+    monkeypatch.setattr(backend, "company_reply", lambda messages: next(replies))
+    body = create(company, "E", attempts=12)
+    conversation = company.conversation()
+    state = settled(company, company("runs", body))
+    assert (state["outcome"], state["reason"], state["attempts"], state["report_available"]) == (
+        "failed", "invalid_model_output", 2, False)
+    folder = child.state.workspace.path / state["archive_path"]
+    assert folder.parent.name == "standalone" and folder.name.endswith("__" + state["id"])
+    manifest = json.loads((folder / "run.json").read_text())
+    assert (manifest["state"], manifest["outcome"], manifest["model_records"]) == ("finished", "failed", 3)
+    files = sorted((folder / "model").glob("*.json"))
+    probe, first, repair = [json.loads(path.read_text()) for path in files]
+    assert (probe["kind"], probe["selected_provider"], probe["usage_status"]) == (
+        "provider-selection", "trial-provider", "unreported")
+    assert [(row["kind"], row["repair"], row["completion"], row["validation"]) for row in (first, repair)] == [
+        ("generation", False, "complete", "json_rejected"),
+        ("generation", True, "complete", "contract_rejected"),
+    ]
+    assert first["operation"] == repair["operation"] == probe["parent_operation"]
+    assert all(marker not in path.read_text() for path in files)
+
+    with child.state.company.lock:
+        child.state.company.jobs.clear()
+    request(child.chat_listener, "/api/agent/conversation", {"format_version": 1})
+    request(child.chat_listener, "/api/chat/history/open", {"id": conversation, "close_private": None})
+    reopened = company(f"runs/{state['id']}")
+    assert reopened["live"] is False and reopened["archive_path"] == state["archive_path"]
+
+
+def test_archive_write_failure_does_not_fail_ceo_run(company_client):
+    child, company = company_client
+    archive_root = child.state.workspace.path / "ceo_runs"
+    archive_root.write_text("not a directory")
+    state = settled(company, company("runs", create(company)))
+    assert state["outcome"] == "complete" and state["report_available"]
+    assert state["archive_error"] == "archive_write_failed"
+    assert archive_root.is_file()
 
 
 def test_local_choice_and_private_conversation_are_refused(company_client):
@@ -195,6 +247,10 @@ def test_operations_paths_served_models_and_usage(company_client, monkeypatch, p
         assert [op["parent"] for op in operations[4:6]] == [operations[2]["id"], operations[3]["id"]]
         assert any(row["served_model"] == "stub" for row in state["trace"] if row["stage"] == "workflow_model")
         assert "finished all 2 steps" in updates[2]["text"]
+        folder = child.state.workspace.path / state["archive_path"] / "model"
+        calls = [json.loads(path.read_text()) for path in sorted(folder.glob("*__generation.json"))]
+        assert [row["stage"] for row in calls] == ["planning", "workflow", "workflow", "report"]
+        assert all(row["state"] == "finished" and row["validation"] == "accepted" for row in calls)
 
 
 def test_planner_status_update_is_published_or_rejected_without_repair(company_client, monkeypatch):
@@ -254,6 +310,8 @@ def test_stop_and_denial_leave_truthful_records(company_client, monkeypatch, mak
     finally:
         hold.set()
     assert state["outcome"] == "stopped" and not state["report_available"]
+    manifest = child.state.workspace.path / state["archive_path"] / "run.json"
+    assert json.loads(manifest.read_text())["outcome"] == "stopped"
     assert [op["state"] for op in state["activity"]["operations"]] == ["cancelled"]
     assert accounted(state)[-1]["text"].startswith("Stopped at your request.")
     assert failure_of(lambda: company(f"runs/{run['id']}/report", raw=True)).status == 404

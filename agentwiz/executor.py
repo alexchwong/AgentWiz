@@ -179,7 +179,8 @@ def _execute_model(ctx: StepContext) -> dict:
                   max_repairs=step.max_repairs, repairs_used=0, truncated_attempts=0,
                   max_tokens=getattr(p.task, "max_tokens", None))
     tally = ctx.tally
-    callbacks = model_step.Callbacks(committed=lambda record, status: ctx.observer.attempt_committed(record))
+    callbacks = model_step.Callbacks(committed=lambda record, status: ctx.observer.attempt_committed(record),
+                                     activity=getattr(ctx.observer, "attempt_activity", None))
     from . import outbound_policy
     parent: dict | None = None
     dispatch = ctx.dispatch

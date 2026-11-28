@@ -203,6 +203,7 @@ class Callbacks:
     text: Callable[[str], None] | None = None               # may raise PageGone
     reasoning: Callable[[str], None] | None = None          # may raise PageGone
     committed: Callable[[dict, str], None] | None = None    # (record, save_status); failures are ignored
+    activity: Callable | None = None                      # optional per-attempt dispatch diagnostics factory
 
 
 # --- preparing ------------------------------------------------------------------------------------------
@@ -379,7 +380,8 @@ def run_attempt_with_value(store: runs.AttemptStore, prepared: PreparedAttempt, 
                                                cancel=run.handle, routing=routing,
                                                before_complete=dispatch.check if dispatch is not None else None,
                                                verify_request=getattr(dispatch, "verify_request", None),
-                                               resolved_policy=routing.get("policy") if p.parent and p.snapshot.kind == "openrouter" else None)
+                                               resolved_policy=routing.get("policy") if p.parent and p.snapshot.kind == "openrouter" else None,
+                                               **({"activity": callbacks.activity(p)} if callbacks.activity else {}))
             except modelspell.Cancelled as exc:
                 cancelled_exc = exc
             except Exception as exc:  # noqa: BLE001 - ModelSpellError or anything unexpected

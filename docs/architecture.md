@@ -1860,7 +1860,7 @@ Local only chats never reach the company. A run is admitted from a draft handoff
 SHA-256 of its exact brief. A request ID deduplicates admissions within the intake. Company work
 holds the Chat manager busy, so Chat and CEO work never overlap.
 
-`company_activity.Recorder` is the single execution record per run: operations with caller paths,
+`company_activity.Recorder` is the user-facing execution record per run: operations with caller paths,
 requested and served models and usage; an event log; and published progress updates. Every
 reportable arrival is accounted for by exactly one update of at most 50 words. The run view, the
 conversation entry and the UI are all derived from it.
@@ -1877,6 +1877,20 @@ workflow execution also holds the Workshop execution slot until its child work s
 The run trace records the requested policy, selected pathway, accepted evidence and reported
 usage. Missing usage values stay marked as unknown. Only an accepted report can be downloaded.
 The download sends the validated UTF-8 body verbatim. The representative delivery is separate.
+
+Each admitted run also gets a versioned diagnostic archive at
+`<workspace>/ceo_runs/standalone/<UTC-start>__<run-id>/`. `projects/<project-id>/runs/` is reserved
+for future project-owned runs using the same per-run layout. The archive is independent of the
+optional report evidence export and does not include pre-handoff representative calls. Chat history
+can carry the workspace-relative `archive_path` and an `archive_error`; older entries remain valid.
+The archive contains `run.json` and numbered `model/*.json` records. Generation attempts (including
+repairs and native workflow calls) and automatic provider selection are recorded separately. Records
+are written before dispatch and atomically updated with reported usage, routing, completion and
+validation outcomes when available. An unfinished model record has outcome `unknown`: it does not
+prove the request was sent or failed. Archive write errors do not change the CEO outcome. The archive
+stores structured metadata, not prompts, brief or response bodies, reasoning, or tool payloads.
+It is not copied by workspace clone and is not removed when a chat is deleted; it can be removed
+separately and is removed by workspace reset or deletion.
 
 
 ### Packaged Company workflow catalogue

@@ -5,7 +5,7 @@ import threading
 import time
 from contextlib import ExitStack
 
-from . import agent_tools, chat_history, history, jsonio, outbound_policy, runs, workflow_runner, company_catalogue
+from . import agent_tools, ceo_archive, chat_history, history, jsonio, outbound_policy, runs, workflow_runner, company_catalogue
 from .workflow_definition import select
 from .state import RoleCapture
 from .workshop import WorkshopError
@@ -30,6 +30,44 @@ def release_workflow(state, work):
         work.workflow = None
 
 
+class WorkflowActivity:
+    def __init__(self, work, prepared):
+        self.work = work
+        self.requested = {"model": prepared.snapshot.model, "profile": prepared.snapshot.profile_name,
+                          "provider": prepared.snapshot.provider or None}
+        self.repair = prepared.parent is not None
+        self.generation = None
+
+    def start(self, kind):
+        entry = self.work.archive.start(kind, stage="workflow", operation=self.work.current_op,
+                                        requested=self.requested, repair=self.repair)
+        if kind == "generation":
+            self.generation = entry
+        return entry
+
+    def selection_finished(self, entry, resolved, selection):
+        self.work.archive.finish(entry, outcome="complete" if resolved else
+                                 "stopped" if self.work.cancel.cancelled else "failed",
+                                 selected_provider=selection.slug if selection else None,
+                                 usage_status="unreported")
+
+    def committed(self, record, result, served):
+        if self.generation is None:
+            return
+        sent = True if record.get("result") is not None else record.get("sent")
+        usage = chat_history.usage_summary(result) if result is not None else None
+        check = record.get("check") or {}
+        validation = {"pass": "accepted", "fail": "contract_rejected", "contract_error": "contract_error",
+                      "incomplete": "incomplete"}.get(check.get("overall"), "not_applicable")
+        if any(row["check"] == "parse" and row["result"] == "fail" for row in check.get("checks", ())):
+            validation = "json_rejected"
+        self.work.archive.finish(self.generation, outcome=record.get("outcome"),
+                                 completion=record.get("outcome"), served=served, sent=sent,
+                                 selected_provider=served["selected_provider"], usage=usage,
+                                 usage_status=ceo_archive.usage_status(usage, sent),
+                                 validation=validation)
+
+
 class CompanyWorkflow(workflow_runner.Job):
     def __init__(self, company, work):
         super().__init__(company.state)
@@ -40,6 +78,11 @@ class CompanyWorkflow(workflow_runner.Job):
         self.preset = None
         self.node_ops = {}
         self.node_labels = {}
+        self.activity_attempt = None
+
+    def attempt_activity(self, prepared):
+        self.activity_attempt = WorkflowActivity(self.work, prepared) if self.work.archive else None
+        return self.activity_attempt
 
     def parent_guard(self):
         from .company import Refusal
@@ -72,6 +115,9 @@ class CompanyWorkflow(workflow_runner.Job):
                 self.work.usage = chat_history.merge_usage(self.work.usage, chat_history.usage_summary(None))
             served = {"model": (result or {}).get("model") or None, "provider": (result or {}).get("provider") or None,
                       "selected_provider": routing.get("selected_slug")}
+            if self.activity_attempt is not None:
+                self.activity_attempt.committed(record, result, served)
+                self.activity_attempt = None
             self.work.trace.append({"stage": "workflow_model", "outcome": record.get("outcome"),
                                     "served_provider": served["provider"], "served_model": served["model"],
                                     "selected_provider": served["selected_provider"]})

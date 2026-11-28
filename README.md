@@ -15,6 +15,11 @@ CEO mode is Cloud-only and uses only typed public or synthetic text: attachments
 turns and Local only chats are never sent. Representative messages and CEO work can incur charges.
 Ordinary **Local only** Chat remains available in **Chat** mode.
 
+Every launched CEO run, even one that fails before producing a report, records model activity in
+its workspace under `ceo_runs/standalone/`. Find the timestamped folder by run ID. Its `run.json`
+describes the run, and `model/` contains individual attempts and provider-selection records. The
+archive is local and gitignored; it does not store briefs, prompts, raw responses or reasoning.
+
 **CEO options** is a table of six model roles (Fast, Reader, Writer, Reasoning, Code, Verifier). Each row has
 a **Source** (OpenRouter, LM Studio or llama-server), a **Model** and an **Intelligence class**, a capability
 hint you set for that exact model. **Model attempts** and **Active seconds** sit below the table.
