@@ -169,6 +169,16 @@ def _clean_env(request, monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _private_env_file(request, monkeypatch, tmp_path_factory):
+    """Never read or write the developer's real ~/.config/agentwiz/.env."""
+    if request.node.get_closest_marker("live"):
+        return
+    from agentwiz import server_config
+    path = tmp_path_factory.mktemp("agentwiz-env") / ".env"
+    monkeypatch.setattr(server_config, "default_env_path", lambda: path)
+
+
 @pytest.fixture
 def make_server():
     servers = []

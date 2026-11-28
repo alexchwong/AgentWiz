@@ -4,6 +4,7 @@ from __future__ import annotations
 import configparser
 import importlib.resources
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,11 +93,23 @@ def initialize(path: Path) -> None:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
-def openrouter_file_key(path: Path | None = None, *, forbidden_roots=()) -> str | None:
-    """Read a literal key from a private regular file, without exporting it."""
+ENV_LIMIT = 64 << 10
+_ENV_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def default_env_path() -> Path:
+    """The one private file that holds the OpenRouter key and the CEO settings."""
+    return Path.home() / ".config" / "agentwiz" / ".env"
+
+
+def read_private_env(path: Path | None = None, *, forbidden_roots=()) -> bytes | None:
+    """The bytes of a private regular file, or None when it is absent, unsafe or too large.
+
+    Absent is not distinguished from unsafe here; `ceo_settings.Store` reports the reason.
+    """
     import stat
 
-    path = path or Path.home() / ".config" / "agentwiz" / ".env"
+    path = path or default_env_path()
     try:
         resolved = path.resolve()
         if any(resolved.is_relative_to(root.resolve()) for root in forbidden_roots):
@@ -105,15 +118,30 @@ def openrouter_file_key(path: Path | None = None, *, forbidden_roots=()) -> str 
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
-                    or info.st_uid != os.getuid() or info.st_size > 4096):
+                    or info.st_uid != os.getuid() or info.st_size > ENV_LIMIT):
                 return None
-            raw = stream.read(4097)
-        if len(raw) > 4096:
-            return None
+            raw = stream.read(ENV_LIMIT + 1)
+        return raw if len(raw) <= ENV_LIMIT else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def openrouter_file_key(path: Path | None = None, *, forbidden_roots=()) -> str | None:
+    """Read the literal OpenRouter key from the private file, without exporting it.
+
+    Other well-formed `NAME=value` lines (the CEO settings) are ignored; anything else makes the file unusable.
+    """
+    raw = read_private_env(path, forbidden_roots=forbidden_roots)
+    if raw is None:
+        return None
+    try:
         lines = [line.strip() for line in raw.decode("utf-8").splitlines()
                  if line.strip() and not line.lstrip().startswith("#")]
-        if len(lines) != 1 or not lines[0].startswith("OPENROUTER_API_KEY="):
+        if not all(_ENV_LINE.match(line) for line in lines):
             return None
-        return validate_key(lines[0].partition("=")[2]) or None
-    except (OSError, RuntimeError, ValueError, SettingsError):
+        keys = [line for line in lines if line.startswith("OPENROUTER_API_KEY=")]
+        if len(keys) != 1:
+            return None
+        return validate_key(keys[0].partition("=")[2]) or None
+    except (UnicodeError, ValueError, SettingsError):
         return None

@@ -989,10 +989,8 @@ class Handler(BaseHTTPRequestHandler):
         version = body.pop("format_version", None)
         if type(version) is not int or version != 1:
             raise company.Refusal("invalid_version", 400)
-        if parts == ["model-class"]:
-            value = service.set_class(body)
-        elif parts == ["model"]:
-            value = service.model(body)
+        if parts == ["settings"]:
+            value = service.save_settings(body)
         elif parts == ["intakes"]:
             value = service.create(body)
         elif parts == ["runs"]:

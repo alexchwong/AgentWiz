@@ -195,7 +195,9 @@ class Tutorial:
                                    state.view()["revision"])
                 state.set_openrouter_key("sk-or-v1-tutorial-fixture", state.view()["revision"])
                 previous = state.view()["roles"]
-                bindings = {**previous["mode_bindings"], "fast": {"cloud": profile}}
+                from .roles import CHAT_MODELS
+                # Every CEO role slot resolves to the fixture, so no role reaches a model the fixture lacks.
+                bindings = {**previous["mode_bindings"], **{role: {"cloud": profile} for role in CHAT_MODELS}}
                 state.save_mode_bindings(bindings, previous["revision"])
             if topic.id == "script-block":
                 from .tutorial_support.workshop import ensure_stop_fixtures

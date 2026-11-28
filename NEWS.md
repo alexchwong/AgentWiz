@@ -8,6 +8,9 @@
   model the provider served. The original CEO Markdown report appears unchanged and downloads as `.md.txt`.
 - CEO runs are saved with the Cloud chat; after a restart an unfinished run is shown as interrupted.
 - Compare execution pathways with the owner guide and the isolated CEO mode tutorial.
+- CEO options is a six-row table of Source, Model and Intelligence class per role, with attempt and time
+  limits, **Save settings**, **Default settings** and **Clear**. Settings persist in the private `.env` file;
+  LM Studio and llama-server rows are stored but not used by Cloud CEO runs. Owner trials has its own dialog.
 - Update the model backend to modelSpell 0.4.1.
 
 ## 0.2.5

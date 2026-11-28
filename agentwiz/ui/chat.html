@@ -58,6 +58,7 @@
               <label><input type="radio" name="addressee" value="ceo" data-test="composer-mode-ceo"> CEO</label>
             </div>
             <button id="ceo-options-open" type="button" hidden aria-haspopup="dialog" data-test="ceo-options">CEO options</button>
+            <button id="ceo-trials-open" type="button" hidden aria-haspopup="dialog" data-test="ceo-trials-open">Owner trials</button>
             <button id="attach" type="button">Attach</button>
             <label><select id="mode" aria-label="Privacy mode"><option value="cloud">Cloud</option><option value="local">Local only</option></select></label>
             <label class="check"><input id="use-context" type="checkbox" checked data-test="use-chat-context"> Use chat context</label>
@@ -75,36 +76,40 @@
 </div>
 
 <dialog id="ceo-options" aria-labelledby="ceo-options-heading">
-  <div class="dialog-head"><h2 id="ceo-options-heading">CEO options</h2><button type="button" data-close="ceo-options">Close</button></div>
-  <div class="settings-fields">
-    <p><strong>Cloud via OpenRouter</strong> · CEO runs use the Chat model picker's OpenRouter model. Use public or synthetic text only.</p>
-    <p id="ceo-model-line" data-test="ceo-model-line"></p>
+  <div class="dialog-head"><h2 id="ceo-options-heading">CEO options</h2><button type="button" data-close="ceo-options" aria-label="Close">×</button></div>
+  <form id="ceo-settings" class="settings-fields" novalidate data-test="ceo-settings">
+    <table class="ceo-roles" data-test="ceo-roles">
+      <thead><tr><th scope="col">Role</th><th scope="col">Source</th><th scope="col">Model</th><th scope="col">Intelligence class</th></tr></thead>
+      <tbody id="ceo-rows"></tbody>
+    </table>
     <div class="bar">
-      <label>Intelligence class <select id="ceo-class" data-test="ceo-class"></select></label>
-      <button id="ceo-save-class" type="button">Save class</button>
+      <label>Model attempts <input id="ceo-attempts" type="number" min="1" max="20" value="12" data-test="ceo-attempts"></label>
+      <label>Active seconds <input id="ceo-seconds" type="number" min="1" max="1800" value="300" data-test="ceo-seconds"></label>
     </div>
+    <p id="ceo-options-status" role="status" hidden data-test="ceo-options-status"></p>
+    <div class="bar ceo-actions">
+      <button id="ceo-default" type="button" data-test="ceo-default">Default settings</button>
+      <button id="ceo-clear" type="button" data-test="ceo-clear">Clear</button>
+      <button id="ceo-save" type="submit" class="primary" data-test="ceo-save">Save settings</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="ceo-trials-dialog" aria-labelledby="ceo-trials-heading">
+  <div class="dialog-head"><h2 id="ceo-trials-heading">Owner trials</h2><button type="button" data-close="ceo-trials-dialog" aria-label="Close">×</button></div>
+  <div class="settings-fields" data-test="ceo-trials">
+    <label>Pathway <select id="ceo-policy" data-test="ceo-policy">
+      <option value="E">E · Unrestricted CEO</option><option value="A">A · Solo</option>
+      <option value="B">B · Tools/Blocks</option><option value="C">C · Reviewed workflow</option>
+      <option value="D">D · Specialist structure</option>
+    </select></label>
+    <label id="ceo-preset-row" hidden>Workflow preset <select id="ceo-preset" data-test="ceo-preset"></select></label>
+    <label>Direct brief (sent exactly as typed) <textarea id="ceo-direct" rows="5" data-test="ceo-direct"></textarea></label>
     <div class="bar">
-      <label>Model attempts <input id="ceo-attempts" type="number" min="1" max="20" value="12"></label>
-      <label>Active seconds <input id="ceo-seconds" type="number" min="1" max="1800" value="300"></label>
+      <button id="ceo-example" type="button" data-test="ceo-example">Load example</button>
+      <button id="ceo-direct-handoff" type="button" class="primary" data-test="ceo-direct-handoff">Create handoff</button>
     </div>
-    <label>Additional eligible models <select id="ceo-eligible" multiple size="3"></select></label>
-    <p class="usage">Token and cost caps are not available for Cloud CEO runs in this version; limit attempts and time instead.</p>
-    <details id="ceo-trials" data-test="ceo-trials"><summary>Owner trials</summary>
-      <div class="settings-fields">
-        <label>Pathway <select id="ceo-policy" data-test="ceo-policy">
-          <option value="E">E · Unrestricted CEO</option><option value="A">A · Solo</option>
-          <option value="B">B · Tools/Blocks</option><option value="C">C · Reviewed workflow</option>
-          <option value="D">D · Specialist structure</option>
-        </select></label>
-        <label id="ceo-preset-row" hidden>Workflow preset <select id="ceo-preset" data-test="ceo-preset"></select></label>
-        <label>Direct brief (sent exactly as typed) <textarea id="ceo-direct" rows="5" data-test="ceo-direct"></textarea></label>
-        <div class="bar">
-          <button id="ceo-example" type="button" data-test="ceo-example">Load example</button>
-          <button id="ceo-direct-handoff" type="button" class="primary" data-test="ceo-direct-handoff">Create handoff</button>
-        </div>
-      </div>
-    </details>
-    <p id="ceo-options-status" role="status" hidden></p>
+    <p id="ceo-trials-status" role="status" hidden></p>
   </div>
 </dialog>
 

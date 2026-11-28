@@ -39,7 +39,7 @@ WORKSHOP_COLLECTIONS = ("/api/contracts", "/api/blocks", "/api/runs", "/api/work
 
 COMPANY_ROUTES = {
     "GET": re.compile(r"/api/company/(settings|runs/[a-f0-9]{32}(/report)?|handoffs/ce_[a-f0-9]{16})"),
-    "POST": re.compile(r"/api/company/(model|model-class|intakes(/[a-f0-9]{32}/(message|handoffs|stop))?"
+    "POST": re.compile(r"/api/company/(settings|intakes(/[a-f0-9]{32}/(message|handoffs|stop))?"
                        r"|runs(/[a-f0-9]{32}/(stop|approval))?)"),
 }
 

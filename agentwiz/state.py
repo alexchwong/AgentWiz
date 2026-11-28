@@ -208,7 +208,7 @@ class RoleCapture:
 
 class ProcessState:
     def __init__(self, workspace: Workspace, request_limit: int = 8, *, profiles_dir: Path,
-                 mcp_servers_dir: Path | None = None, servers, config_path=None):
+                 mcp_servers_dir: Path | None = None, servers, config_path=None, env_path: Path | None = None):
         self.budget = RequestBudget(request_limit)
         self.workspace = workspace
         self._lock = threading.Lock()
@@ -273,9 +273,10 @@ class ProcessState:
             if self.servers:
                 self._credentials.update(s.api_key for s in self.servers.values() if s.api_key)
             self._env_names: set[str] = {"OPENROUTER_API_KEY"}
-            self._file_key = server_config.openrouter_file_key(
-                forbidden_roots=(workspace.path.parent, profiles_dir,
-                                 mcp_servers_dir or Path("./mcp_servers")))
+            # The private file also holds the CEO settings; the same locations are refused for both.
+            self.env_path = Path(env_path) if env_path is not None else server_config.default_env_path()
+            self.env_forbidden = (workspace.path.parent, profiles_dir, mcp_servers_dir or Path("./mcp_servers"))
+            self._file_key = server_config.openrouter_file_key(self.env_path, forbidden_roots=self.env_forbidden)
             if self._file_key:
                 self._credentials.add(self._file_key)
             self.store = runs.AttemptStore()
@@ -813,6 +814,42 @@ class ProcessState:
                 return RequestSnapshot(self._resolved_endpoint(settings), model, kind, "",
                                        routing_mode="automatic", routing_data_collection="deny")
             return RequestSnapshot(self._resolved_endpoint(settings), model, kind, "")
+
+    def ceo_snapshot(self, role: str, model: str) -> RequestSnapshot:
+        """The OpenRouter destination for one CEO role row, read without a Chat revision.
+
+        The role's Cloud Chat profile supplies routing policy when it is an OpenRouter profile; the row supplies
+        the model. Raises RoleUnresolved or SettingsError when no safe destination exists."""
+        if role not in roles.CHAT_MODELS:
+            raise RoleUnresolved(role, "location")
+        with self._lock:
+            self._refresh_locked()
+            settings = ModelSettings(kind="openrouter", model=model)
+            try:
+                snapshot = self._chat_role_locked(role, "cloud").snapshot
+            except RoleUnresolved:
+                snapshot = None
+            if snapshot is not None and snapshot.kind == "openrouter":
+                return dataclasses.replace(snapshot, model=model, profile_modified=snapshot.model != model)
+            return RequestSnapshot(self._resolved_endpoint(settings), model, "openrouter", "",
+                                   routing_mode="automatic", routing_data_collection="deny")
+
+    def ceo_shipped_defaults(self) -> dict:
+        """Role -> (source, model) used when neither the saved nor the default CEO settings name a role:
+        the role's Cloud Chat binding when it is an OpenRouter model, else the shipped Chat model."""
+        out = {}
+        with self._lock:
+            self._refresh_locked()
+            for role, (_, model) in roles.CHAT_MODELS.items():
+                try:
+                    snapshot = self._chat_role_locked(role, "cloud").snapshot
+                except RoleUnresolved:
+                    snapshot = None
+                if snapshot is not None and snapshot.kind == "openrouter" and snapshot.model.strip():
+                    out[role] = ("openrouter", snapshot.model)
+                else:
+                    out[role] = ("openrouter", model)
+        return out
 
     @_writes("chat bindings save")
     def save_mode_bindings(self, value, revision):

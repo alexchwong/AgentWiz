@@ -47,18 +47,23 @@ def test_local_choice_and_private_conversation_are_refused(company_client):
     child, company = company_client
     settings = company("settings")
     conversation = company.conversation()
-    body = {"revision": settings["revision"], "conversation": conversation, "policy": "A"}
-    local = failure_of(lambda: company("intakes", {**body, "model_choice": {"kind": "lmstudio", "model": "x"}}))
-    assert local.body["code"] == "cloud_model_required"
-    assert company("model", {"revision": settings["revision"],
-                             "model_choice": None})["model"] == "tutorial/company"
-    intake = company("intakes", {**body, "model_choice": None})["id"]
+    body = {"conversation": conversation, "policy": "A"}
+    rows = [{k: row[k] for k in ("role", "source", "model", "class")} for row in settings["rows"]]
+    local_rows = [{**row, "source": "lmstudio", "model": "x"} if row["role"] == "fast" else row for row in rows]
+    saved = company("settings", {"expected_revision": settings["revision"], "rows": local_rows,
+                                 "attempts": settings["attempts"], "seconds": settings["seconds"]})
+    assert saved["eligibility"]["fast"] == {"eligible": False, "reason": "local_route_unavailable", "route": None}
+    assert failure_of(lambda: company("intakes", body)).body["code"] == "cloud_model_required"
+    restored = company("settings", {"expected_revision": saved["revision"], "rows": rows,
+                                    "attempts": saved["attempts"], "seconds": saved["seconds"]})
+    assert restored["rows"][0]["model"] == "tutorial/company"
+    intake = company("intakes", body)["id"]
     with child.state.agent.lock:
         child.state.agent.conversation.private = True
-    assert failure_of(lambda: company("intakes", {**body, "model_choice": None})).body["code"] == "private_conversation"
+    assert failure_of(lambda: company("intakes", body)).body["code"] == "private_conversation"
     assert failure_of(lambda: company(f"intakes/{intake}/message", {"text": "Hello"})).body["code"] == \
         "private_conversation"
-    wrong = failure_of(lambda: company("intakes", {**body, "model_choice": None, "conversation": "conv_00000000"}))
+    wrong = failure_of(lambda: company("intakes", {**body, "conversation": "conv_00000000"}))
     assert wrong.body["code"] == "no_such_conversation"
 
 
@@ -104,7 +109,7 @@ def test_handoff_binds_the_exact_brief(company_client, monkeypatch):
     intake = body["intake_id"]
     first = company(f"intakes/{intake}/handoffs", {"brief": "First brief"})["entry"]
     second = company(f"intakes/{intake}/handoffs", {"brief": "Edited brief", "supersedes": first})["entry"]
-    start = {"intake_id": intake, "revision": body["revision"], "client_request_id": "x"}
+    start = {"intake_id": intake, "client_request_id": "x"}
     digest = hashlib.sha256(b"Edited brief").hexdigest()
     assert failure_of(lambda: company("runs", {**start, "handoff_id": first,
                                                "brief_sha256": hashlib.sha256(b"First brief").hexdigest()})
@@ -275,7 +280,7 @@ def test_chat_and_company_work_are_mutually_exclusive(company_client, monkeypatc
         assert view["company_active"] == {"kind": "run", "id": run["id"]}
         from agentwiz.agent_loop import AgentError
         with pytest.raises(AgentError) as busy:
-            manager.prepare_run({"conversation": view["conversation"]["id"], "revision": body["revision"],
+            manager.prepare_run({"conversation": view["conversation"]["id"], "revision": child.state.view()["revision"],
                                  "message": "Hello", "mode": "cloud"}, None)
         assert busy.value.code == "run_active"
         second = create(company)

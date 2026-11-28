@@ -48,12 +48,6 @@
   const addressee = () => document.querySelector('input[name="addressee"]:checked')?.value || "chat";
   const ceoMode = () => addressee() === "ceo";
   const addresseeKey = () => "agentwiz-addressee:" + (conversation?.id || "new");
-  function ceoModelChoice() {
-    const override = effectiveChoice();
-    if (override) return override.kind === "openrouter" ? override : "local";
-    const binding = settings.roles.fast?.cloud;
-    return binding && binding.kind !== "openrouter" ? "local" : null;
-  }
   const restrictedSelection = () => Boolean(conversation?.documents.some(i => selected.has(i.id) && i.local_only));
 
   async function loadSettings() {
@@ -95,7 +89,6 @@
     const busy = isBusy();
     let reason = "";
     if (ceoOn && conversation?.private) reason = "This chat is Local only. Start a new chat to use CEO.";
-    else if (ceoOn && ceoModelChoice() === "local") reason = "CEO runs use Cloud models. Choose an OpenRouter model.";
     else if (ceoOn && settings.key_source === "none") reason = "Set your key using OpenRouter key.";
     else if (ceoOn && ceo?.modelReason()) reason = ceo.modelReason();
     else if (ceoOn) reason = "";
@@ -111,6 +104,8 @@
     $("ceo-notice").hidden = !ceoOn;
     $("ceo-options-open").hidden = !ceoOn;
     $("ceo-options-open").disabled = busy;
+    $("ceo-trials-open").hidden = !ceoOn;
+    $("ceo-trials-open").disabled = busy;
     for (const radio of document.querySelectorAll('input[name="addressee"]')) {
       radio.disabled = busy || (radio.value === "ceo" && Boolean(conversation?.private));
     }
@@ -659,7 +654,6 @@
     const kind = $("source").value;
     choice = {kind, model: model.id};
     $("mode").value = modeFor(kind);
-    ceo?.refreshModel().catch(report);
     $("reasoning").value = "";
     $("model-picker").close();
     renderControls();
@@ -706,7 +700,7 @@
     for (const value of ["lmstudio", "openai_compat"]) {
       const option = $("source").querySelector(`[value="${value}"]`);
       option.disabled = ceoMode();
-      option.title = ceoMode() ? "CEO runs use Cloud models in this version." : "";
+      option.title = ceoMode() ? "The Chat model picker follows the Chat mode; CEO models are set in CEO options." : "";
     }
     $("source").value = effectiveChoice()?.kind || defaultBinding()?.kind
       || ($("mode").value === "local" ? "lmstudio" : "openrouter");
@@ -899,7 +893,7 @@
     element, button, markdown, usageText, download, keepScroll, report,
     request: (path, body) => request(path, body),
     refresh: () => refresh(), renderControls: () => renderControls(), reloadSettings: () => loadSettings(),
-    revision: () => settings.revision, modelChoice: ceoModelChoice, companyActive: () => companyActive,
+    companyActive: () => companyActive,
     busy: () => isBusy(), privateChat: () => Boolean(conversation?.private),
     lastTimelineItem: () => timeline.at(-1),
     ensureConversation: async () => {

@@ -61,7 +61,7 @@ def test_every_refusal_code_has_a_phrase():
                     "not_found", "company_busy", "intake_unavailable", "changed_duplicate", "handoff_unavailable",
                     "handoff_changed", "report_unavailable", "report_integrity", "read_only", "invalid_class_store",
                     "not_pending", "invalid_decision", "surface_refused", "invalid_content_type", "invalid_body",
-                    "invalid_version"}
+                    "invalid_version", "ceo_settings_busy", "ceo_settings_changed", "ceo_settings_unavailable"}
     missing = sorted(code for code in codes - request_only if code not in activity.REASON_TEXT)
     assert not missing
 

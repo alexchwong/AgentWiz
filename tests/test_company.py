@@ -55,11 +55,8 @@ def company_client(ui):
 
 def create(company, policy="A", **limits):
     settings = company("settings")
-    revision = settings["revision"]
-    intake = company("intakes", {"revision": revision, "conversation": company.conversation(),
-                                 "model_choice": None, "policy": policy, **limits})
-    return {"intake_id": intake["id"], "revision": revision, "brief": settings["example"],
-            "client_request_id": "one"}
+    intake = company("intakes", {"conversation": company.conversation(), "policy": policy, **limits})
+    return {"intake_id": intake["id"], "brief": settings["example"], "client_request_id": "one"}
 
 
 def settled(company, run):
@@ -86,8 +83,12 @@ def test_typed_intake_exact_report_and_authority(company_client, monkeypatch):
     monkeypatch.setattr(backend, "company_reply", capture)
     settings = company("settings")
     assert not captures
-    assert company("model-class", {"revision": settings["revision"], "binding": "fast",
-                                   "class": "Strong"})["bindings"][0]["class"] == "Strong"
+    rows = [{k: row[k] for k in ("role", "source", "model", "class")} for row in settings["rows"]]
+    for row in rows:      # rows naming one model share one class
+        row["class"] = "Strong"
+    saved = company("settings", {"expected_revision": settings["revision"], "rows": rows,
+                                 "attempts": settings["attempts"], "seconds": settings["seconds"]})
+    assert saved["rows"][0]["class"] == "Strong" and saved["revision"] != settings["revision"]
     child.state.set_history_switch(True, child.state.view()["history"]["revision"])
     body = create(company)
     intake = body["intake_id"]

@@ -17,7 +17,8 @@ window.agentWizCEO = ctx => {
   const live = new Map();
   const reports = new Map();
   const briefs = new Map();
-  let settings = null, modelInfo = null, modelKey = null, intake = null, entries = [], polling = false;
+  const catalogs = new Map(), lookups = new Set();
+  let settings = null, modelInfo = null, draft = null, intake = null, entries = [], polling = false;
   const readable = code => String(code || "").replaceAll("_", " ");
 
   sessionStorage.removeItem("agentwiz-company-run");      // the retired dialog's reconnect key
@@ -28,50 +29,39 @@ window.agentWizCEO = ctx => {
   const api = async (path, body) => (await request(path, body)).json();
 
   // --- options -------------------------------------------------------------------------------------------------
+  // Pathway and preset are owner-trial choices kept for the browser session. Models, classes and limits are the
+  // saved CEO settings: one server-side record, edited only through the draft in the options dialog.
   function options() {
     let saved = {};
     try { saved = JSON.parse(sessionStorage.getItem(optionsKey) || "{}"); } catch { saved = {}; }
-    return {policy: "E", preset: "", attempts: 12, seconds: 300, eligible: [], ...saved};
+    return {policy: "E", preset: "", ...saved};
   }
   function saveOptions() {
-    const value = {policy: $("ceo-policy").value, preset: $("ceo-preset").value,
-      attempts: $("ceo-attempts").valueAsNumber || 12, seconds: $("ceo-seconds").valueAsNumber || 300,
-      eligible: [...$("ceo-eligible").selectedOptions].map(option => option.value)};
+    const value = {policy: $("ceo-policy").value, preset: $("ceo-preset").value};
     sessionStorage.setItem(optionsKey, JSON.stringify(value));
     $("ceo-preset-row").hidden = value.policy !== "C";
     renderAll();
   }
-  async function loadSettings() {
+  async function loadSettings(reset = false) {
     settings = await api("settings");
     const chosen = options();
-    $("ceo-class").replaceChildren(...settings.classes.map(value => new Option(value, value)));
-    $("ceo-eligible").replaceChildren(...settings.bindings.map(row => {
-      const option = new Option(row.model + (row.profile ? " · " + row.profile : ""), row.id);
-      option.selected = chosen.eligible.includes(row.id);
-      return option;
-    }));
     $("ceo-preset").replaceChildren(new Option("Choose automatically", ""), ...settings.workflow_presets.map(row =>
       new Option(`${row.title} · ${row.model_calls + 2} minimum attempts`, row.id)));
     $("ceo-policy").value = chosen.policy;
     $("ceo-preset").value = settings.workflow_presets.some(row => row.id === chosen.preset) ? chosen.preset : "";
-    $("ceo-attempts").value = chosen.attempts;
-    $("ceo-seconds").value = chosen.seconds;
     $("ceo-preset-row").hidden = chosen.policy !== "C";
+    if (reset || !draft) draft = fromConfig(settings);
+    deriveModel();
     return settings;
   }
+  function deriveModel() {
+    const fast = settings.rows.find(row => row.role === "fast");
+    const state = settings.eligibility.fast || {};
+    modelInfo = settings.read_only ? {eligible: false, reason: "ceo_settings_unavailable", model: fast?.model}
+      : {model: fast?.model, class: fast?.class, eligible: Boolean(state.eligible), reason: state.reason, route: state.route};
+  }
   async function refreshModel(force = false) {
-    const choice = ctx.modelChoice();
-    const key = JSON.stringify([choice, ctx.revision()]);
-    if (!force && key === modelKey) return modelInfo;
-    modelKey = key;
-    if (choice === "local") {
-      modelInfo = {eligible: false, reason: "cloud_model_required"};
-    } else {
-      try { modelInfo = await api("model", {revision: ctx.revision(), model_choice: choice}); }
-      catch (error) { modelInfo = {eligible: false, reason: error.message}; }
-    }
-    $("ceo-class").value = modelInfo.class || "Unknown";
-    $("ceo-model-line").textContent = modelInfo.model ? routeText() : "No eligible Cloud model is selected.";
+    if (force || !settings) await loadSettings(false);
     ctx.renderControls();
     renderAll();
     return modelInfo;
@@ -86,15 +76,156 @@ window.agentWizCEO = ctx => {
   function modelReason() {
     if (!modelInfo) return "";
     if (modelInfo.eligible) return "";
-    return {cloud_model_required: "CEO runs use Cloud models. Choose an OpenRouter model.",
+    return {cloud_model_required: "CEO runs use Cloud models. Set the Fast role to an OpenRouter model.",
+      local_route_unavailable: "CEO runs use Cloud models. Set the Fast role to an OpenRouter model.",
+      binding_unavailable: "The Fast role has no usable OpenRouter model.",
+      ceo_settings_unavailable: "The CEO settings file cannot be used. Open CEO options.",
       missing_credential: "Set your key using OpenRouter key."}[modelInfo.reason] || readable(modelInfo.reason);
+  }
+
+  // --- settings dialog: a draft of six role rows and two limits --------------------------------------------------
+  const fromConfig = config => ({rows: config.rows.map(({role, label, source, model, class: cls}) =>
+    ({role, label, source, model, class: cls})), attempts: config.attempts, seconds: config.seconds});
+  const sameModel = (a, b) => a.source === b.source && a.model === b.model;
+  const MESSAGES = {
+    ceo_settings_changed: "The saved settings changed elsewhere. Your edits are still shown; Clear loads the saved settings.",
+    ceo_settings_busy: "A CEO run is active. Save after it finishes.",
+    ceo_settings_unavailable: "The CEO settings file cannot be used.",
+    env_not_private: "The private settings file must be a regular file owned by you with no group or other access.",
+    env_forbidden_location: "The private settings file is in a location AgentWiz refuses to use.",
+    env_too_large: "The private settings file is too large.",
+    env_write_failed: "The settings could not be written.",
+    class_conflict: "Rows naming the same model must share one class.",
+    invalid_settings: "A value is outside its allowed range."};
+  function say(message) { ctx.report(new Error(message), "ceo-options-status"); }
+  function fail(error) { say(MESSAGES[error.message] || readable(error.message)); }
+  function note(row) {
+    const state = settings.eligibility[row.role];
+    if (row.source !== "openrouter") return "Saved only: not used by Cloud CEO runs in this version.";
+    if (settings.key_source === "none") return "Set your key using OpenRouter key.";
+    const saved = settings.rows.find(item => item.role === row.role);
+    if (saved && saved.source === row.source && saved.model === row.model && state && !state.eligible) {
+      return readable(state.reason);
+    }
+    return "";
+  }
+  function classFor(row) {
+    const peer = draft.rows.find(item => item !== row && sameModel(item, row));
+    const known = peer || settings.known.find(item => sameModel(item, row));
+    return known ? known.class : "Unknown";
+  }
+  function renderDialog() {
+    const body = $("ceo-rows");
+    body.replaceChildren(...draft.rows.map(row => {
+      const tr = element("tr", "");
+      tr.dataset.test = "ceo-row";
+      tr.dataset.role = row.role;
+      const source = Object.assign(document.createElement("select"), {});
+      source.append(...settings.sources.map(item => new Option(item.label, item.id)));
+      source.value = row.source;
+      source.setAttribute("aria-label", row.label + " source");
+      source.dataset.test = "ceo-source";
+      const model = Object.assign(document.createElement("input"), {type: "text", value: row.model, maxLength: 200,
+        autocomplete: "off", spellcheck: false});
+      model.setAttribute("list", "ceo-models-" + row.role);
+      model.setAttribute("aria-label", row.label + " model");
+      model.dataset.test = "ceo-model";
+      const list = Object.assign(document.createElement("datalist"), {id: "ceo-models-" + row.role});
+      const cls = document.createElement("select");
+      cls.append(...settings.classes.map(value => new Option(value, value)));
+      cls.value = row.class;
+      cls.setAttribute("aria-label", row.label + " intelligence class");
+      cls.dataset.test = "ceo-class";
+      const hint = element("span", note(row), "ceo-row-note");
+      const sync = () => { cls.value = row.class; hint.textContent = note(row); };
+      source.onchange = () => {
+        row.source = source.value;
+        row.class = classFor(row);
+        sync();
+        fillList(row, list);
+        ensureCatalog(row.source).then(() => fillList(row, list));
+      };
+      model.oninput = () => { row.model = model.value; model.removeAttribute("aria-invalid"); };
+      model.onchange = () => { row.model = model.value.trim(); model.value = row.model; row.class = classFor(row); sync(); };
+      model.onfocus = () => ensureCatalog(row.source).then(() => fillList(row, list));
+      cls.onchange = () => {
+        for (const item of draft.rows) if (sameModel(item, row)) item.class = cls.value;
+        row.class = cls.value;
+        for (const other of body.querySelectorAll('[data-test="ceo-class"]')) {
+          const peer = draft.rows.find(item => item.role === other.closest("tr").dataset.role);
+          other.value = peer.class;
+        }
+      };
+      fillList(row, list);
+      const cell = (...nodes) => { const td = element("td", ""); td.append(...nodes); return td; };
+      const label = element("th", row.label);
+      label.scope = "row";
+      tr.append(label, cell(source), cell(model, list), cell(cls, hint));
+      return tr;
+    }));
+    $("ceo-attempts").value = draft.attempts;
+    $("ceo-seconds").value = draft.seconds;
+    $("ceo-save").disabled = Boolean(settings.read_only);
+  }
+  function fillList(row, list) {
+    list.replaceChildren(...(catalogs.get(row.source) || []).map(id => new Option(id, id)));
+  }
+  async function ensureCatalog(source) {
+    if (catalogs.has(source) || lookups.has(source)) return;
+    lookups.add(source);
+    try {
+      const response = await ctx.request("/api/chat/models", {kind: source, mode: source === "openrouter" ? "cloud" : "local"});
+      catalogs.set(source, (await response.json()).models.map(entry => entry.id));
+    } catch { /* offline or untrusted source: saved models stay as typed */ }
+    finally { lookups.delete(source); }
+  }
+  function validateDraft() {
+    draft.attempts = $("ceo-attempts").valueAsNumber;
+    draft.seconds = $("ceo-seconds").valueAsNumber;
+    let bad = null;
+    for (const input of $("ceo-rows").querySelectorAll('[data-test="ceo-model"]')) {
+      const row = draft.rows.find(item => item.role === input.closest("tr").dataset.role);
+      row.model = input.value.trim();
+      const invalid = !row.model || row.model.length > 200;
+      input.setAttribute("aria-invalid", String(invalid));
+      if (invalid && !bad) bad = `${row.label} needs a model name.`;
+    }
+    const [lowA, highA] = settings.limits.attempts, [lowS, highS] = settings.limits.seconds;
+    if (!Number.isInteger(draft.attempts) || draft.attempts < lowA || draft.attempts > highA) bad ||= `Model attempts must be ${lowA}–${highA}.`;
+    if (!Number.isInteger(draft.seconds) || draft.seconds < lowS || draft.seconds > highS) bad ||= `Active seconds must be ${lowS}–${highS}.`;
+    return bad;
+  }
+  async function saveSettings() {
+    const problem = validateDraft();
+    if (problem) return say(problem);
+    try {
+      settings = await api("settings", {expected_revision: settings.revision, attempts: draft.attempts,
+        seconds: draft.seconds, rows: draft.rows.map(({role, source, model, class: cls}) => ({role, source, model, class: cls}))});
+      intake = null;
+      draft = fromConfig(settings);
+      deriveModel();
+      renderDialog();
+      ctx.renderControls();
+      renderAll();
+      say("Settings saved.");
+    } catch (error) { fail(error); }
+  }
+  async function openDialog() {
+    $("ceo-options").showModal();
+    catalogs.clear();
+    say("");
+    try {
+      await loadSettings(true);
+      renderDialog();
+      if (settings.read_only) say(`${MESSAGES.ceo_settings_unavailable} ${settings.detail || readable(settings.read_only)}`);
+      await refreshModel();
+    } catch (error) { fail(error); }
   }
 
   // --- intake and commands ------------------------------------------------------------------------------------
   function configuration(conversation) {
     const chosen = options();
-    const body = {revision: ctx.revision(), conversation, model_choice: ctx.modelChoice(), policy: chosen.policy,
-      attempts: chosen.attempts, seconds: chosen.seconds, eligible_bindings: chosen.eligible};
+    const body = {conversation, policy: chosen.policy};
     if (chosen.policy === "C" && chosen.preset && settings) {
       const preset = settings.workflow_presets.find(row => row.id === chosen.preset);
       if (preset) body.workflow_preset = {id: preset.id, revision: preset.revision};
@@ -114,8 +245,8 @@ window.agentWizCEO = ctx => {
   async function withIntake(fn) {
     try { return await fn(await ensureIntake()); }
     catch (error) {
-      if (!["intake_unavailable", "allowance_reserved", "not_found", "stale_revision"].includes(error.message)) throw error;
-      if (error.message === "stale_revision") await ctx.reloadSettings();
+      if (!["intake_unavailable", "allowance_reserved", "not_found", "ceo_settings_changed"].includes(error.message)) throw error;
+      if (error.message === "ceo_settings_changed") await loadSettings(true);
       return fn(await ensureIntake(true));
     }
   }
@@ -130,7 +261,7 @@ window.agentWizCEO = ctx => {
   }
   async function startRun(entry) {
     const view = await withIntake(id => api("runs", {intake_id: id, handoff_id: entry.id, brief_sha256: entry.brief_sha256,
-      revision: ctx.revision(), client_request_id: crypto.randomUUID()}));
+      client_request_id: crypto.randomUUID()}));
     intake.used = true;
     live.set(view.id, view);
     await ctx.refresh();
@@ -509,20 +640,36 @@ window.agentWizCEO = ctx => {
     return block;
   }
 
-  // --- options dialog wiring ------------------------------------------------------------------------------------
-  $("ceo-options-open").onclick = async () => {
-    $("ceo-options").showModal();
-    try {
-      await loadSettings();
-      await refreshModel(true);
-    } catch (error) { ctx.report(error, "ceo-options-status"); }
+  // --- dialog wiring ---------------------------------------------------------------------------------------------
+  $("ceo-options-open").onclick = openDialog;
+  $("ceo-settings").onsubmit = event => { event.preventDefault(); saveSettings(); };
+  $("ceo-default").onclick = () => {
+    if (!settings) return;
+    draft = fromConfig(settings.defaults);
+    for (const row of draft.rows) {
+      const saved = settings.rows.find(item => item.role === row.role);
+      row.label = saved.label;
+    }
+    renderDialog();
+    say("Default settings loaded. Save settings to keep them.");
   };
-  for (const id of ["ceo-policy", "ceo-preset", "ceo-attempts", "ceo-seconds", "ceo-eligible"]) $(id).onchange = saveOptions;
+  $("ceo-clear").onclick = async () => {
+    try {
+      await loadSettings(true);
+      renderDialog();
+      say("");
+    } catch (error) { fail(error); }
+  };
+  $("ceo-trials-open").onclick = async () => {
+    $("ceo-trials-dialog").showModal();
+    try { if (!settings) await loadSettings(); } catch (error) { ctx.report(error, "ceo-trials-status"); }
+  };
+  for (const id of ["ceo-policy", "ceo-preset"]) $(id).onchange = saveOptions;
   $("ceo-example").onclick = async () => {
     try {
       if (!settings) await loadSettings();
       $("ceo-direct").value = settings.example;
-    } catch (error) { ctx.report(error, "ceo-options-status"); }
+    } catch (error) { ctx.report(error, "ceo-trials-status"); }
   };
   $("ceo-direct-handoff").onclick = async () => {
     const brief = $("ceo-direct").value;
@@ -530,18 +677,8 @@ window.agentWizCEO = ctx => {
     try {
       await createHandoff(brief);
       $("ceo-direct").value = "";
-      $("ceo-options").close();
-    } catch (error) { ctx.report(error, "ceo-options-status"); }
-  };
-  $("ceo-save-class").onclick = async () => {
-    try {
-      const choice = ctx.modelChoice();
-      if (choice === "local") throw new Error("cloud_model_required");
-      settings = await api("model-class", {revision: ctx.revision(), model_choice: choice, class: $("ceo-class").value});
-      intake = null;
-      await refreshModel(true);
-      ctx.report(new Error("Intelligence class saved."), "ceo-options-status");
-    } catch (error) { ctx.report(error, "ceo-options-status"); }
+      $("ceo-trials-dialog").close();
+    } catch (error) { ctx.report(error, "ceo-trials-status"); }
   };
 
   return {sync, node, send, stop, poll, refreshModel, modelReason, loadSettings,

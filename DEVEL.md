@@ -441,10 +441,11 @@ Run the Company and tutorial checks in the checkout's development environment.
 
 ```bash
 python -m pytest -q tests/test_company.py tests/test_company_activity.py tests/test_company_chat.py \
-  tests/test_ceo_chat_ui.py tests/test_tutorial.py
+  tests/test_ceo_settings.py tests/test_ceo_chat_ui.py tests/test_tutorial.py
 ```
 
 The Company preset test runs all ten native graphs through the real Company API with a loopback
 provider double. `test_company_activity.py` checks the Recorder, update templates and accounting;
 `test_company_chat.py` checks conversation binding, privacy, handoff digests, history v3 and recovery;
-`test_ceo_chat_ui.py` drives CEO mode in the Chat page. The installed UI gate repeats these from the wheel.
+`test_ceo_settings.py` checks the private `.env` store (byte-preserving Save, defaults versus saved values, permissions,
+external-edit conflicts) and the bulk settings API. `test_ceo_chat_ui.py` drives CEO mode and the CEO options dialog in the Chat page. The installed UI gate repeats these from the wheel.

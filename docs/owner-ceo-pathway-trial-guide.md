@@ -5,9 +5,10 @@
 ## First run
 
 1. Launch `agentwiz`. Set your key with **OpenRouter key** or the `OPENROUTER_API_KEY` environment variable.
-2. Select **CEO** beside the composer and choose an OpenRouter model with the model picker. Open
-   **CEO options**, choose its **Intelligence class**, then select **Save class**.
-3. Under **CEO options → Owner trials**, choose the pathway, select **Load example** to place T01 in
+2. Select **CEO** beside the composer. Open **CEO options**, choose a **Source**, **Model** and
+   **Intelligence class** for each of the six roles (the **Fast** role is the CEO's starting model and must
+   be an OpenRouter model), then select **Save settings**. Settings persist in the private `.env` file.
+3. Select **Owner trials** beside the composer, choose the pathway, select **Load example** to place T01 in
    **Direct brief**, then select **Create handoff**. The handoff card appears in the conversation with
    its exact text. To have the representative help instead, type the task in the composer; sending
    to the representative or to the CEO can send text to OpenRouter and incur charges. Loading the
@@ -230,7 +231,7 @@ This guide is intentionally subjective and small. It can inform product defaults
 
 ## Company preset catalogue
 
-In **Owner trials**, select **C · Reviewed workflow**, then choose **Choose automatically** or pin a
+In the **Owner trials** dialog, select **C · Reviewed workflow**, then choose **Choose automatically** or pin a
 preset by name. For a paired run, keep the brief, model and allowance the same and select **E**. The
 workflow trace records the preset revision and each executed node.
 

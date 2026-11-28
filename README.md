@@ -15,9 +15,16 @@ CEO mode is Cloud-only and uses only typed public or synthetic text: attachments
 turns and Local only chats are never sent. Representative messages and CEO work can incur charges.
 Ordinary **Local only** Chat remains available in **Chat** mode.
 
-**CEO options** holds the intelligence class, attempt and time limits, additional eligible models
-and **Owner trials** (Pathways A–D, workflow preset, example and direct brief). In Pathway C, select
-a preset or let the CEO choose from the ten workflows.
+**CEO options** is a table of six model roles (Fast, Reader, Writer, Reasoning, Code, Verifier). Each row has
+a **Source** (OpenRouter, LM Studio or llama-server), a **Model** and an **Intelligence class**, a capability
+hint you set for that exact model. **Model attempts** and **Active seconds** sit below the table.
+**Save settings** saves every row and both limits together to the private `.env` file, so they survive a
+restart. **Default settings** loads your `AGENTWIZ_CEO_DEFAULT_*` values into the form without saving them,
+and **Clear** discards unsaved edits. In this version a CEO run uses only OpenRouter rows; LM Studio and
+llama-server rows are stored but never used. The CEO plans with the Reasoning row and writes its report with
+the Writer row when those rows are usable. **Owner trials** (Pathways A–D, workflow preset, example and direct
+brief) is a separate dialog beside **CEO options**. In Pathway C, select a preset or let the CEO choose from the
+ten workflows.
 
 See the [owner pathway trial guide](docs/owner-ceo-pathway-trial-guide.md) for pathway controls,
 sample briefs and a comparison worksheet.
@@ -190,8 +197,13 @@ The service controls are described in its own documentation. [webSpell v0.2.1](h
 
 Use **OpenRouter key** in the top bar to set or clear a session key. AgentWiz checks the session key
 first, then the process environment, then `~/.config/agentwiz/.env`. Set the file owner to your user and permissions to
-`0600`. It accepts a literal `OPENROUTER_API_KEY=` assignment. The file is read at startup and its value
-stays in server memory. Restart to reread it. Ordinary new Cloud presets request no data collection.
+`0600`. It accepts a literal `OPENROUTER_API_KEY=` assignment and the `AGENTWIZ_CEO_*` settings below, and
+keeps any other `NAME=value` lines and comments untouched. The key is read at startup and stays in server
+memory. Restart to reread it. Save in **CEO options** rewrites only the `AGENTWIZ_CEO_SAVED_*` lines. Put
+your own starting values in `AGENTWIZ_CEO_DEFAULT_*` lines (see `.env.example`); **Default settings** loads
+them and Save never changes them. A saved value beats a default, and a default beats the built-in value.
+Exported `AGENTWIZ_CEO_*` variables are ignored; the file is the one source. The file must be a regular,
+owner-only file outside the workspace. If it is damaged, CEO options shows the line and refuses to save. Ordinary new Cloud presets request no data collection.
 A custom profile may opt into stricter policy.
 
 

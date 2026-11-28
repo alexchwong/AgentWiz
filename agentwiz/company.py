@@ -14,20 +14,23 @@ from pathlib import Path
 
 import modelspell
 
-from . import (agent_capabilities, agent_tools, chat_history, checks, company_activity, company_catalogue, company_tools,
-               history, jsonio, model_call, outbound_policy, roles, runner, runs, task_settings, workflow_definition,
+from . import (agent_capabilities, agent_tools, ceo_settings, chat_history, checks, company_activity, company_catalogue,
+               company_tools, history, jsonio, model_call, outbound_policy, runner, runs, task_settings, workflow_definition,
                workspace)
 from .workshop_service import load_capture
 from .errors import report_internal
 
 ASSETS = Path(__file__).with_name("company_assets")
-CLASSES = ("Limited", "Standard", "Strong", "Unknown")
+CLASSES = ceo_settings.CLASSES
 PATHWAYS = {"A": "solo", "B": "tools", "C": "workflow", "D": "specialists"}
 MINIMUM = {"A": 1, "B": 2, "C": 4, "D": 4, "E": 2}
 OUTCOMES = ("complete", "partial", "needs_clarification", "blocked", "failed", "stopped")
 TEXT_LIMIT = 32 << 10
 RETAIN = 8
 PRIMARY = "chat"
+PRIMARY_ROLE = "fast"
+# Generic engine phases and the role slot each prefers when that slot is eligible in the run.
+PHASE_ROLES = {"plan": "reasoning", "report": "chat_writer"}
 REPORT_CONTEXT = 16 << 10
 BLOCKED = {"pathway_unsupported", "admission_busy", "missing_credential", "binding_changed", "stale_revision",
            "attempts_exhausted", "credential_in_model_output", "deadline_exceeded", "budget_bound_unavailable",
@@ -77,7 +80,7 @@ def decode(value):
 @dataclass
 class Intake:
     ident: str
-    revision: int
+    revision: str
     binding: str
     policy: str
     max_attempts: int
@@ -96,7 +99,8 @@ class Intake:
     consumed: bool = False
     stopped: bool = False
     conversation_id: str | None = None
-    primary: dict | None = None
+    specs: dict = field(default_factory=dict)       # binding id -> (role, model) captured from the CEO settings
+    role_bindings: dict = field(default_factory=dict)   # role -> binding id for each eligible role
 
     @property
     def window(self):
@@ -155,133 +159,86 @@ class Company:
         self.requests = {}
         self.catalogue = packaged_catalogue()
         self.assets = self.catalogue.files
+        self.env = ceo_settings.Store(state.env_path, state.env_forbidden)
 
-    def bindings(self, revision):
-        from .state import StaleRevision
-        with self.state._lock:
-            self.state._refresh_locked()
-            if revision != self.state._revision:
-                raise StaleRevision(self.state._revision)
-            return self._bindings_locked()
-
-    def _bindings_locked(self):
-        from .state import RoleUnresolved
-        result = {}
-        for role in roles.CHAT_MODELS:
-            try:
-                snap = self.state._chat_role_locked(role, "cloud").snapshot
-            except RoleUnresolved:
-                continue
-            if snap.kind == "openrouter":
-                result[role] = snap
-        present = {(snap.profile_name, snap.model) for snap in result.values()}
-        for name, settings in self.state._profiles.items():
-            if settings.kind != "openrouter" or not settings.model or (name, settings.model) in present:
-                continue
-            endpoint = self.state._resolved_endpoint(settings)
-            snap = model_call.RequestSnapshot(endpoint, settings.model, settings.kind, settings.provider, name,
-                                              **{key: getattr(settings, key) for key in model_call.ROUTING_FIELDS})
-            result[f"profile-{digest(name.encode())[:16]}"] = snap
-        return result
-
+    # --- CEO settings: six role rows and two limits, kept in the private .env file ------------------------------
     def hints(self):
+        """Classes recorded by earlier versions in workspace.json; read only, to seed unsaved rows."""
         raw, _ = workspace.read_workspace(self.state.workspace)
         hints = (raw or {}).get("company_model_classes", {})
         return hints if isinstance(hints, dict) else {}
 
-    def settings(self):
-        view = self.state.view()
+    def model_key(self, source, model):
+        servers = self.state.servers
+        url = servers[source].base_url if source in servers else ""
+        return digest(jsonio.encode({"kind": source, "url": url, "model": model}))
+
+    def loaded(self):
+        """(file state, saved-or-default Config, default Config) from one read of the file."""
+        loaded = self.env.read()
         hints = self.hints()
-        bindings = self.bindings(view["revision"])
-        return {"revision": view["revision"], "key_source": view["openrouter_key_source"],
-                "classes": CLASSES, "catalogue_revision": self.catalogue.revision,
-                "workflow_presets": self.catalogue.views(), "example": self.assets["example.txt"].decode("utf-8"),
-                "default": self.model_view(view["revision"], None, hints),
-                "bindings": [{"id": key, "model": snap.model, "profile": snap.profile_name,
-                              "class": hints.get(self.model_key(snap), "Unknown")}
-                             for key, snap in bindings.items()]}
+        effective, defaults = ceo_settings.resolve(
+            loaded, self.state.ceo_shipped_defaults(),
+            lambda source, model: hints.get(self.model_key(source, model), "Unknown"))
+        return loaded, effective, defaults
 
-    def primary_snapshot(self, revision, choice):
-        """The Chat model picker's Cloud choice (or the Chat default) as the company's primary binding."""
-        from .state import RoleUnresolved, StaleRevision
+    def ceo_revision(self):
+        return self.env.read().revision
+
+    def route(self, row):
+        """(snapshot, reason): the destination a row would use now, or why it cannot be used."""
+        from .state import RoleUnresolved
+        if row.source != "openrouter":
+            return None, "local_route_unavailable"
         try:
-            snap = self.state.chat_snapshot(revision, "fast", "cloud", choice)
-        except StaleRevision:
-            raise Refusal("stale_revision") from None
+            snapshot = self.state.ceo_snapshot(row.role, row.model)
         except (RoleUnresolved, model_call.SettingsError):
-            raise Refusal("cloud_model_required", 400) from None
-        if snap.kind != "openrouter" or not snap.model.strip():
-            raise Refusal("cloud_model_required", 400)
-        return snap
+            return None, "binding_unavailable"
+        if snapshot.kind != "openrouter" or not snapshot.model.strip():
+            return None, "binding_unavailable"
+        if not outbound_policy.credential(snapshot.endpoint):
+            return None, "missing_credential"
+        return snapshot, None
 
-    @staticmethod
-    def parse_choice(value):
+    def settings(self):
+        loaded, effective, defaults = self.loaded()
+        view = self.state.view()
+        eligibility = {}
+        for row in effective.rows:
+            snapshot, reason = self.route(row)
+            route = None if snapshot is None else {
+                "provider": "OpenRouter", "routing_mode": snapshot.routing_mode,
+                "data_collection": snapshot.routing_data_collection, "zdr": bool(snapshot.routing_zdr)}
+            eligibility[row.role] = {"eligible": reason is None, "reason": reason, "route": route}
+        known = [{"source": row.source, "model": row.model, "class": row.cls} for row in effective.rows]
+        return {"revision": loaded.revision, "read_only": loaded.problem, "detail": loaded.detail,
+                **effective.public(), "defaults": defaults.public(), "eligibility": eligibility, "known": known,
+                "classes": CLASSES,
+                "sources": [{"id": key, "label": ceo_settings.SOURCE_LABELS[key]} for key in ceo_settings.SOURCES],
+                "limits": {"attempts": list(ceo_settings.ATTEMPTS[:2]), "seconds": list(ceo_settings.SECONDS[:2])},
+                "key_source": view["openrouter_key_source"], "catalogue_revision": self.catalogue.revision,
+                "workflow_presets": self.catalogue.views(), "example": self.assets["example.txt"].decode("utf-8")}
+
+    def save_settings(self, body):
+        fields(body, ("expected_revision", "rows", "attempts", "seconds"))
+        revision = text(body["expected_revision"], 64)
         try:
-            choice = chat_history.model_choice(value)
-        except ValueError:
-            raise Refusal("invalid_model_choice", 400) from None
-        if choice is not None and choice["kind"] != "openrouter":
-            raise Refusal("cloud_model_required", 400)
-        return choice
-
-    def model_view(self, revision, choice, hints=None):
-        hints = self.hints() if hints is None else hints
-        try:
-            snap = self.primary_snapshot(revision, choice)
-        except Refusal as exc:
-            return {"model": (choice or {}).get("model"), "profile": None, "class": "Unknown",
-                    "eligible": False, "reason": exc.code, "route": None}
-        reason = None if outbound_policy.credential(snap.endpoint) else "missing_credential"
-        return {"model": snap.model, "profile": snap.profile_name, "class": hints.get(self.model_key(snap), "Unknown"),
-                "eligible": reason is None, "reason": reason,
-                "route": {"provider": "OpenRouter", "routing_mode": snap.routing_mode,
-                          "data_collection": snap.routing_data_collection, "zdr": bool(snap.routing_zdr)}}
-
-    def model(self, body):
-        fields(body, ("revision", "model_choice"))
-        revision = integer(body["revision"], 1, (1 << 31) - 1)
-        choice = self.parse_choice(body["model_choice"])
-        if revision != self.state.view()["revision"]:
-            raise Refusal("stale_revision")
-        return self.model_view(revision, choice)
-
-    @staticmethod
-    def model_key(snapshot):
-        return digest(jsonio.encode({"kind": snapshot.kind, "url": snapshot.endpoint.base_url,
-                                     "model": snapshot.model}))
-
-    def set_class(self, body):
-        fields(body, ("revision", "class"), ("binding", "model_choice"))
-        if ("binding" in body) == ("model_choice" in body):
-            raise Refusal("invalid_fields", 400)
-        revision = integer(body["revision"], 1, (1 << 31) - 1)
-        if body["class"] not in CLASSES:
-            raise Refusal("invalid_class", 400)
-        primary = None
-        if "model_choice" in body:
-            primary = self.primary_snapshot(revision, self.parse_choice(body["model_choice"]))
-        with self.state.register_writer("company model class"), self.state._lock:
-            self.state._refresh_locked()
-            if revision != self.state._revision:
-                raise Refusal("stale_revision")
-            binding = primary or self._bindings_locked().get(text(body["binding"], 64))
-            if binding is None:
-                raise Refusal("binding_unavailable", 400)
-            raw, problem = workspace.read_workspace(self.state.workspace)
-            if problem or self.state.workspace.read_only or raw is None:
-                raise Refusal("read_only")
-            hints = raw.setdefault("company_model_classes", {})
-            if not isinstance(hints, dict):
-                raise Refusal("invalid_class_store")
-            hints[self.model_key(binding)] = body["class"]
-            workspace.write_atomic(self.state.workspace.path, "workspace.json", raw)
-            self.state._revision += 1
+            config = ceo_settings.validate_rows(body["rows"], body["attempts"], body["seconds"])
+        except ceo_settings.EnvError as exc:
+            raise Refusal(exc.code, 400) from None
+        with self.state.register_writer("company ceo settings"), self.lock:
+            if self.active is not None:
+                raise Refusal("ceo_settings_busy")
+            try:
+                self.env.write(config, revision)
+            except ceo_settings.EnvError as exc:
+                raise Refusal(exc.code, 409) from None
+            self.intakes.clear()
         return self.settings()
 
     def create(self, body):
-        fields(body, ("revision", "conversation", "model_choice", "policy"),
-               ("attempts", "seconds", "token_cap", "cost_cap", "eligible_bindings", "workflow_preset"))
-        choice = self.parse_choice(body["model_choice"])
+        fields(body, ("conversation", "policy"),
+               ("attempts", "seconds", "token_cap", "cost_cap", "workflow_preset"))
         conversation = text(body["conversation"], 64)
         self.state.agent.company_conversation(conversation)
         policy = text(body["policy"], 1)
@@ -297,23 +254,27 @@ class Company:
             if not 0 < body["cost_cap"] <= 10**6:
                 raise Refusal("invalid_limit", 400)
             cap = True
-        revision = integer(body["revision"], 1, (1 << 31) - 1)
         binding = PRIMARY
         with self.lock:
-            settings = self.settings()
-            if revision != settings["revision"]:
-                raise Refusal("stale_revision")
-            bindings = self.bindings(revision)
-            assert PRIMARY not in bindings
-            primary = self.primary_snapshot(revision, choice)
-            if not outbound_policy.credential(primary.endpoint):
-                raise Refusal("missing_credential")
-            requested = strings(body.get("eligible_bindings", []), 8, 64)
-            if set(requested) - bindings.keys():
-                raise Refusal("binding_unavailable", 400)
-            classes = {row["id"]: row["class"] for row in settings["bindings"]}
-            alternatives = {PRIMARY: (primary, self.hints().get(self.model_key(primary), "Unknown"))}
-            alternatives.update({key: (bindings[key], classes[key]) for key in dict.fromkeys(requested)})
+            loaded, config, _ = self.loaded()
+            if loaded.problem:
+                raise Refusal("ceo_settings_unavailable")
+            alternatives, specs, assigned = {}, {}, {}
+            primary_reason = None
+            for row in config.rows:
+                snapshot, reason = self.route(row)
+                if row.role == PRIMARY_ROLE:
+                    primary_reason = reason
+                if snapshot is None:
+                    continue
+                ident = PRIMARY if row.role == PRIMARY_ROLE else row.role
+                alternatives[ident] = (snapshot, row.cls)
+                specs[ident] = (row.role, row.model)
+                assigned[row.role] = ident
+            if primary_reason == "local_route_unavailable" or primary_reason == "binding_unavailable":
+                raise Refusal("cloud_model_required", 400)
+            if primary_reason is not None:
+                raise Refusal(primary_reason)
             tools = tuple(c for c in agent_capabilities.builtin_capabilities(False)
                           if c.builtin in agent_tools.UTILITY_TOOLS and c.effects == "read-only"
                           and not c.results_local_only and not c.restricted_definition)
@@ -338,10 +299,10 @@ class Company:
             if (agent_capabilities.collision(list(tools)) is not None
                     or agent_capabilities.definitions_size(list(tools)) > agent_capabilities.DEFINITION_BYTES):
                 raise Refusal("capability_inventory_limit")
-            intake = Intake(secrets.token_hex(16), revision, binding, policy,
-                            integer(body.get("attempts", 12), 1, 20),
-                            integer(body.get("seconds", 300), 1, 1800), cap, tools, alternatives, external,
-                            conversation_id=conversation, primary=choice)
+            intake = Intake(secrets.token_hex(16), loaded.revision, binding, policy,
+                            integer(body.get("attempts", config.attempts), 1, 20),
+                            integer(body.get("seconds", config.seconds), 1, 1800), cap, tools, alternatives, external,
+                            conversation_id=conversation, specs=specs, role_bindings=assigned)
             selection = body.get("workflow_preset")
             if "workflow_preset" in body:
                 if policy != "C":
@@ -365,19 +326,17 @@ class Company:
         return intake
 
     def current(self, intake, binding=None):
-        from .state import StaleRevision
+        """The live destination of a captured binding, or the refusal that explains why it cannot be used."""
+        from .state import RoleUnresolved
         binding = binding or intake.binding
+        spec = intake.specs.get(binding)
+        if spec is None or binding not in intake.alternatives:
+            raise Refusal("binding_changed")
         try:
-            if binding == PRIMARY:
-                try:
-                    live = self.primary_snapshot(intake.revision, intake.primary)
-                except Refusal as exc:
-                    raise Refusal("stale_revision" if exc.code == "stale_revision" else "binding_changed") from None
-            else:
-                live = self.bindings(intake.revision).get(binding)
-        except StaleRevision:
-            raise Refusal("stale_revision") from None
-        if live is None or live.kind != "openrouter" or binding not in intake.alternatives:
+            live = self.state.ceo_snapshot(*spec)
+        except (RoleUnresolved, model_call.SettingsError):
+            raise Refusal("binding_changed") from None
+        if live.kind != "openrouter":
             raise Refusal("binding_changed")
         key = outbound_policy.credential(live.endpoint)
         if not key:
@@ -386,6 +345,11 @@ class Company:
         if live != captured or key != captured.endpoint.api_key:
             raise Refusal("binding_changed")
         return live
+
+    def phase_binding(self, work, phase):
+        """The binding a generic engine phase prefers: its role's slot when eligible in this run, else the
+        run's current binding. Roles are model slots; this never names an agent or a workflow."""
+        return work.intake.role_bindings.get(PHASE_ROLES[phase]) or work.binding or work.intake.binding
 
     def public_text(self, value, limit=TEXT_LIMIT):
         value = text(value, limit)
@@ -734,12 +698,11 @@ class Company:
                 self.cancel(self.active)
 
     def start(self, body):
-        fields(body, ("intake_id", "handoff_id", "brief_sha256", "revision", "client_request_id"))
+        fields(body, ("intake_id", "handoff_id", "brief_sha256", "client_request_id"))
         ident = text(body["intake_id"], 64)
         request_id = text(body["client_request_id"], 128)
         handoff_id = text(body["handoff_id"], 64)
         brief_sha = text(body["brief_sha256"], 64)
-        revision = integer(body["revision"], 1, (1 << 31) - 1)
         payload = digest(jsonio.encode({key: body[key] for key in sorted(body)}))
         manager = self.state.agent
         with self.lock:
@@ -751,8 +714,8 @@ class Company:
             intake = self.get_intake(ident)
             if self.active or intake.consumed or intake.stopped:
                 raise Refusal("company_busy" if self.active else "intake_unavailable")
-            if revision != intake.revision:
-                raise Refusal("stale_revision")
+            if intake.revision != self.ceo_revision():
+                raise Refusal("ceo_settings_changed")
             entries = manager.company_entries(intake.conversation_id)
             handoff = entries.get(handoff_id)
             drafts = [row for row in entries.values() if row["type"] == "handoff" and row["state"] != "superseded"]
@@ -894,6 +857,7 @@ class Company:
 
     def result(self, work, *, tools=(), staged_until=None):
         work.phase = "report"
+        work.binding = self.phase_binding(work, "report")
         prompt = self.catalogue.prompt("reporter")
         def report_value(value):
             self.stage_value("reporter", "output_contract", value)
@@ -1104,6 +1068,7 @@ class Company:
             "remaining_attempts": work.intake.max_attempts - work.intake.attempts,
             "model_inventory": [{"id": ident, "model": snap.model, "class": hint, "route": "OpenRouter",
                                  "known_limits": "Unknown"} for ident, (snap, hint) in work.intake.alternatives.items()]}
+        work.binding = self.phase_binding(work, "plan")
         with self.operation(work, "ceo_plan", self.ceo_path(), "Choosing an approach"):
             decision = self.envelope(work, self.catalogue.prompt("planner"), planner_data, validate, keep=keep)
         with self.lock:

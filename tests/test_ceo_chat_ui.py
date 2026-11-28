@@ -201,3 +201,73 @@ def test_private_conversation_disables_ceo(chat_page):
     radio = page.locator('input[name="addressee"][value="ceo"]')
     expect(radio).to_be_disabled(timeout=WAIT)
     assert conversation
+
+
+def open_options(page):
+    tid(page, "ceo-options").click()
+    expect(tid(page, "ceo-row")).to_have_count(6, timeout=WAIT)
+
+
+def test_options_dialog_six_rows_default_clear_save_and_persistence(chat_page):
+    child, company, page = chat_page
+    select_ceo(page)
+    open_options(page)
+    dialog = page.locator("#ceo-options")
+    expect(dialog.locator("th[scope=col]")).to_have_text(["Role", "Source", "Model", "Intelligence class"])
+    expect(dialog.get_by_text("Save class")).to_have_count(0)
+    expect(dialog.get_by_text("Additional eligible models")).to_have_count(0)
+    expect(dialog.get_by_text("Owner trials")).to_have_count(0)
+    rows = tid(dialog, "ceo-row")
+    assert [rows.nth(i).locator("th").inner_text() for i in range(6)] == [
+        "Fast", "Reader", "Writer", "Reasoning", "Code", "Verifier"]
+    # Editing a class on one row synchronises rows that name the same model (the tutorial fixture shares one).
+    tid(rows.nth(0), "ceo-class").select_option("Strong")
+    expect(tid(rows.nth(5), "ceo-class")).to_have_value("Strong")
+    # Source change alone leaves the other rows unchanged and marks the local row as saved only.
+    tid(rows.nth(4), "ceo-source").select_option("lmstudio")
+    expect(rows.nth(4)).to_contain_text("not used by Cloud CEO runs")
+    expect(tid(rows.nth(3), "ceo-source")).to_have_value("openrouter")
+    # Default settings changes the draft only; Clear restores the saved values; nothing was persisted.
+    saved_before = company("settings")
+    page.locator("#ceo-attempts").fill("5")
+    tid(page, "ceo-default").click()
+    expect(page.locator("#ceo-attempts")).to_have_value("12")
+    assert company("settings")["revision"] == saved_before["revision"]
+    tid(page, "ceo-clear").click()
+    expect(tid(rows.nth(4), "ceo-source")).to_have_value("openrouter")
+    # Save everything together; the file and a reloaded page agree.
+    page.locator("#ceo-attempts").fill("7")
+    page.locator("#ceo-seconds").fill("90")
+    tid(rows.nth(3), "ceo-model").fill("tutorial/company")
+    tid(page, "ceo-save").click()
+    expect(page.locator("#ceo-options-status")).to_have_text("Settings saved.", timeout=WAIT)
+    text = child.state.env_path.read_text()
+    assert "AGENTWIZ_CEO_SAVED_ATTEMPTS=7" in text and "AGENTWIZ_CEO_SAVED_SECONDS=90" in text
+    page.reload()
+    select_ceo(page)
+    open_options(page)
+    expect(page.locator("#ceo-attempts")).to_have_value("7")
+    expect(page.locator("#ceo-seconds")).to_have_value("90")
+    # A conflicting external edit keeps the unsaved draft and offers Clear.
+    page.locator("#ceo-attempts").fill("4")
+    other = company("settings")
+    plain = [{k: row[k] for k in ("role", "source", "model", "class")} for row in other["rows"]]
+    company("settings", {"expected_revision": other["revision"], "rows": plain, "attempts": 11,
+                         "seconds": other["seconds"]})
+    tid(page, "ceo-save").click()
+    expect(page.locator("#ceo-options-status")).to_contain_text("changed elsewhere", timeout=WAIT)
+    expect(page.locator("#ceo-attempts")).to_have_value("4")
+    tid(page, "ceo-clear").click()
+    expect(page.locator("#ceo-attempts")).to_have_value("11")
+
+
+def test_owner_trials_dialog_is_separate_from_options(chat_page):
+    child, company, page = chat_page
+    select_ceo(page)
+    open_options(page)
+    expect(page.locator("#ceo-options").locator("#ceo-policy")).to_have_count(0)
+    page.locator('[data-close="ceo-options"]').click()
+    tid(page, "ceo-trials-open").click()
+    dialog = page.locator("#ceo-trials-dialog")
+    tid(dialog, "ceo-policy").select_option("C")
+    expect(tid(dialog, "ceo-preset").locator("option")).to_have_count(11)

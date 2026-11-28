@@ -153,6 +153,14 @@ dialog::backdrop { background: #14232388; }
 #ceo-notice { font-size: .83rem; color: var(--muted); padding: .1rem .35rem; }
 #ceo-options textarea { display: block; width: 100%; margin-top: .35rem; }
 #ceo-attempts, #ceo-seconds { width: 6rem; }
+.ceo-roles { border-collapse: collapse; width: 100%; font-size: .9rem; }
+.ceo-roles th { text-align: left; font-weight: 600; color: var(--muted); padding: .15rem .4rem .3rem 0; }
+.ceo-roles td { padding: .15rem .4rem .15rem 0; vertical-align: top; }
+.ceo-roles select, .ceo-roles input { width: 100%; box-sizing: border-box; }
+.ceo-roles input[aria-invalid="true"] { border-color: var(--attention); }
+.ceo-roles .ceo-row-note { display: block; font-size: .78rem; color: var(--muted); margin-top: .1rem; }
+.ceo-actions { justify-content: space-between; margin-top: .5rem; }
+.ceo-actions .primary { margin-left: auto; }
 .ceo-tag { font-size: .72rem; color: var(--muted); display: block; text-align: right; margin: 0 0 .2rem auto; }
 .ceo-card { border: 1px solid var(--line); border-radius: .75rem; padding: .65rem .8rem; margin: .55rem 0; background: var(--surface); overflow-wrap: anywhere; }
 .ceo-card > h3 { margin: 0 0 .4rem; font-size: .92rem; }
